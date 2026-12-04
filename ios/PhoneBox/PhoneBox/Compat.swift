@@ -49,4 +49,14 @@ extension View {
             self
         }
     }
+
+    /// Lets iOS 16+ fade out the home indicator over the panel (it comes back on touch).
+    @ViewBuilder
+    func compatHideHomeIndicator() -> some View {
+        if #available(iOS 16, *) {
+            persistentSystemOverlays(.hidden)
+        } else {
+            self
+        }
+    }
 }

@@ -27,8 +27,8 @@ private final class USBStatus: ObservableObject {
     @Published var isConnected = false
 }
 
-/// The panel shares the screen with a toolbar for the paired computers: details, switching, pairing and Forget.
-/// The toolbar and its sheets stay put while the panel under them is built again, so a switch of computers never
+/// The panel fills the screen; a small options button for the paired computers (details, switching, pairing and
+/// Forget) floats over it. The button and its sheets stay put while the panel under them is built again, so a switch of computers never
 /// closes the options sheet or loses a pairing link being entered there.
 private struct PanelScreen: View {
     let computer: PairedComputer
@@ -37,29 +37,41 @@ private struct PanelScreen: View {
     @StateObject private var usbStatus = USBStatus()
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Spacer(minLength: 0)
+        GeometryReader { geo in
+            // Portrait iPhones with a notch or Dynamic Island keep the strip above the panel free (nothing can be
+            // shown behind the cut-out anyway) and the options button sits in it. Everywhere else the panel fills
+            // the whole screen and the button floats, dimmed, over the panel's top-right corner.
+            let topInset = geo.safeAreaInsets.top
+            let notchStrip = topInset > 24 && geo.size.height > geo.size.width
+            ZStack(alignment: .topTrailing) {
+                Color.black.ignoresSafeArea()
+                // A new identity builds the panel again with a fresh client and USB link: switching computers (a page with
+                // that computer's layout), pairing or forgetting one (the others to ask), pairing the same computer again
+                // (new addresses or token), or a new pick (the computer to go back to, even when the pick is the computer
+                // already on screen). An outstanding probe or pick check of the old client is discarded.
+                PanelBody(computer: computer, others: pairing.others, preferred: pairing.pickElsewhere, status: usbStatus)
+                    .id(PanelIdentity(shown: computer, pick: pairing.preferredID, paired: pairing.computers))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.top, notchStrip ? topInset : 0)
+                    .ignoresSafeArea()
                 Button {
                     showingOptions = true
                 } label: {
-                    Image(systemName: "ellipsis.circle")
-                        .font(.system(size: 19))
-                        .frame(width: 44, height: 44)
+                    Image(systemName: "ellipsis.circle.fill")
+                        .font(.system(size: notchStrip ? 20 : 18))
+                        .foregroundStyle(.white)
+                        .frame(width: 44, height: notchStrip ? max(30, topInset - 6) : 36)
                         .contentShape(Rectangle())
                 }
+                .opacity(notchStrip ? 0.6 : 0.35)
+                .padding(.trailing, notchStrip ? 10 : max(4, geo.safeAreaInsets.trailing))
+                .padding(.top, 2)
+                .ignoresSafeArea()
                 .accessibilityLabel("Paired computers")
             }
-            .padding(.horizontal, 4)
-            .background(.bar)
-            // A new identity builds the panel again with a fresh client and USB link: switching computers (a page with
-            // that computer's layout), pairing or forgetting one (the others to ask), pairing the same computer again
-            // (new addresses or token), or a new pick (the computer to go back to, even when the pick is the computer
-            // already on screen). An outstanding probe or pick check of the old client is discarded.
-            PanelBody(computer: computer, others: pairing.others, preferred: pairing.pickElsewhere, status: usbStatus)
-                .id(PanelIdentity(shown: computer, pick: pairing.preferredID, paired: pairing.computers))
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .statusBarHidden(true)
+        .compatHideHomeIndicator()
         .sheet(isPresented: $showingOptions) {
             ComputerOptionsView(computer: computer, usb: usbStatus)
                 .environmentObject(pairing)
