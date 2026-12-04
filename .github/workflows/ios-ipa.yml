@@ -1,0 +1,116 @@
+name: ios-ipa
+
+# Builds an installable (unsigned) PhoneBox.ipa for real iPhones.
+# Start it under Actions -> ios-ipa -> "Run workflow", or push a tag like ios-v0.1.0.
+# The IPA is unsigned: install it with Sideloadly, AltStore or SideStore (they sign it
+# with your own Apple ID), or use the TrollStore variant on devices that support TrollStore.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags:
+      - "ios-v*"
+
+permissions:
+  contents: write
+
+jobs:
+  ipa:
+    name: Build PhoneBox.ipa
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Show the Xcode version
+        run: xcodebuild -version
+
+      - name: Install XcodeGen and ldid
+        run: brew install xcodegen ldid
+
+      - name: Generate the Xcode project
+        working-directory: ios/PhoneBox
+        run: xcodegen generate
+
+      - name: Build for iPhone (device, Release, unsigned)
+        working-directory: ios/PhoneBox
+        run: |
+          set -euo pipefail
+          xcodebuild \
+            -project PhoneBox.xcodeproj \
+            -scheme PhoneBox \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Check the bundle
+        working-directory: ios/PhoneBox
+        run: |
+          set -eu
+          app="build/Build/Products/Release-iphoneos/PhoneBox.app"
+          test -f "$app/Info.plist"
+          test -f "$app/PanelShim.js"
+          test -f "$app/www/index.html"
+          test -f "$app/www/main.js"
+          test -f "$app/www/widgets/basic.js"
+          test -f "$app/Assets.car"
+          lipo -info "$app/PhoneBox"
+
+      - name: Package the IPAs
+        working-directory: ios/PhoneBox
+        run: |
+          set -euo pipefail
+          app="build/Build/Products/Release-iphoneos/PhoneBox.app"
+          rm -rf dist && mkdir -p dist
+
+          # 1) Unsigned IPA (Sideloadly / AltStore / SideStore re-sign it)
+          rm -rf Payload && mkdir Payload
+          cp -R "$app" Payload/
+          rm -rf Payload/PhoneBox.app/_CodeSignature
+          ditto -c -k --sequesterRsrc --keepParent Payload dist/PhoneBox-unsigned.ipa
+
+          # 2) TrollStore variant (pseudo-signed with ldid, no Apple ID needed)
+          rm -rf Payload && mkdir Payload
+          cp -R "$app" Payload/
+          rm -rf Payload/PhoneBox.app/_CodeSignature
+          ldid -S Payload/PhoneBox.app/PhoneBox
+          ditto -c -k --sequesterRsrc --keepParent Payload dist/PhoneBox-trollstore.tipa
+          rm -rf Payload
+
+          (cd dist && shasum -a 256 * > SHA256SUMS.txt && cat SHA256SUMS.txt)
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: phonebox-ios-ipa
+          path: ios/PhoneBox/dist/*
+
+      - name: Publish the IPAs to the ipa-build branch
+        if: github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/ipa-branch"
+          mkdir -p "$out"
+          cp ios/PhoneBox/dist/* "$out/"
+          cd "$out"
+          git init -q -b ipa-build
+          git config user.name "github-actions[bot]"
+          git config user.email "41898279+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "PhoneBox iOS build from ${GITHUB_SHA::7}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" ipa-build
+
+      - name: Attach to a GitHub release (tag builds only)
+        if: startsWith(github.ref, 'refs/tags/ios-v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" ios/PhoneBox/dist/* \
+            --title "PhoneBox iOS ${GITHUB_REF_NAME#ios-v}" \
+            --notes "Unsigned iOS build. Install PhoneBox-unsigned.ipa with Sideloadly/AltStore/SideStore, or PhoneBox-trollstore.tipa with TrollStore." \
+            --prerelease
